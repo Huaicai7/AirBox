@@ -25,8 +25,23 @@ section{overflow:auto;padding:20px;flex:1}article{display:flex;flex-direction:co
 #viewer div{display:flex;justify-content:center;align-items:center;gap:12px;padding-top:10px}
 #viewer small{color:white}#viewer img,.photo img{touch-action:manipulation}
 body.dropping main:after{content:'松开发送图片或文件';position:fixed;inset:16px;display:grid;place-items:center;border:3px dashed #5364ec;border-radius:24px;color:#253dbd;background:#eef2ffeb;font-weight:600;pointer-events:none}
+
+#storage{text-align:left;width:min(94vw,680px);padding:22px;overflow-wrap:anywhere}
+#storage h2{margin:0 0 5px}#storage button,#storage select{padding:8px 11px;font-size:14px}
+#storage select{border:1px solid #d9dfed;border-radius:9px}
+.tools,.filetools,.entry{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tools{margin:14px 0}.entry{padding:12px 0;border-top:1px solid #e2e6ef}
+.entry span{flex:1;min-width:110px}.entry input{width:17px;height:17px}
+#entries{max-height:47vh;overflow:auto}#remove{color:#b32630;background:#fff2f1}
+#status{color:#a53627;font-size:14px}
+.filetools{font-size:13px;gap:5px;max-width:100%}
+.filetools button,.actions button{padding:6px 9px}
+.filetools a{color:#687895;padding:4px}
+.fileTitle{background:transparent;padding:0;color:inherit;text-align:left;overflow-wrap:anywhere;max-width:100%}
+.actions{flex-wrap:wrap;max-width:100%}.actions a{max-width:160px}
+@media(max-width:540px){header{flex-wrap:wrap}header div{min-width:110px}}
 </style>
-<main><header><i>↗</i><div><b>AirBox</b><br><small id="state">正在连接…</small></div><button id="setup" hidden>快捷发送</button><button id="pair" hidden>手机配对</button><button id="quit" hidden>退出</button></header>
+<main><header><i>↗</i><div><b>AirBox</b><br><small id="state">正在连接…</small></div><button id="manage" hidden>存储管理</button><button id="setup" hidden>快捷发送</button><button id="pair" hidden>手机配对</button><button id="quit" hidden>退出</button></header>
 <button id="refresh" hidden>AirBox 已更新 · 点击刷新，保留输入框文字</button><aside hidden role="alert" style="color:#a02718;background:#fff0e9" id="issue"></aside><section id="feed"></section><aside id="note"></aside>
 <footer><input type="file" hidden multiple id="files"><button id="pick" aria-label="添加文件">＋</button><form><textarea rows="1" placeholder="发送文字、链接或粘贴截图"></textarea><button id="send">发送</button></form></footer></main>
 <dialog><b>用 iPhone 相机扫码</b><div id="codes"></div><small>仅在可信 Wi-Fi 下使用 · 明文传输<br>二维码 3 分钟有效，新手机配对后旧手机失效</small><br><br><button id="close">完成</button></dialog>
@@ -51,6 +66,13 @@ body.dropping main:after{content:'松开发送图片或文件';position:fixed;in
 </div>
 <br><button id="done">完成</button></dialog>
 <dialog id="viewer"><img alt="大图预览" draggable="true"><div><button id="copyLarge" hidden>复制图片</button><a id="saveLarge">下载原图</a><button id="dismiss">关闭</button></div><small id="feedback"></small></dialog>
+<dialog id="storage">
+<button style="float:right" id="finish">关闭</button>
+<h2>存储管理</h2><div id="usage"></div><small id="location"></small>
+<div class="tools"><button id="browse">打开存储目录</button><label>自动清理 <select id="days"><option value="0">关闭</option><option value="7">7 天</option><option value="30">30 天</option></select></label></div>
+<small>仅管理电脑上的收件箱附件。移动后从聊天移除，原文件保留在你选择的目录。自动清理每小时检查，将到期附件移入回收站。</small>
+<div class="tools"><label><input type="checkbox" id="all"> 全选</label><button id="remove" disabled>移入回收站</button></div>
+<div id="status" role="alert"></div><div id="entries"></div></dialog>
 <script>
 const $=s=>document.querySelector(s), pc=location.hostname==='127.0.0.1', feed=$('section'), msg=$('textarea'), note=$('aside'), state=$('#state')
 let last='', busy=false, stopped=false
@@ -90,6 +112,58 @@ $('#dismiss').onclick=()=>viewer.close()
 viewer.onclick=e=>{if(e.target===viewer)viewer.close()}
 viewer.onclose=()=>{large.removeAttribute('src');large.ondragstart=null;$('#feedback').textContent=''}
 $('#copyLarge').onclick=()=>copyPicture(large,$('#feedback'))
+function bytes(n){return n>=1048576?(n/1048576).toFixed(2)+' MiB':Math.ceil(n/1024)+' KB'}
+async function desktop(action,i){
+ try{
+ await api(action+(i?'?id='+encodeURIComponent(i.ID):''),'')
+ return true
+ }catch(e){($('#storage').open?$('#status'):note).textContent=e.message;return false}
+}
+function fileButtons(i,a){
+ const bar=el('div','',a);bar.className='filetools'
+ el('button','打开文件',bar).onclick=()=>desktop('open',i)
+ el('button','所在文件夹',bar).onclick=()=>desktop('folder',i)
+ el('button','移动到…',bar).onclick=async()=>{
+ if(await desktop('move',i))note.textContent='已移到所选文件夹，聊天中的附件已移除'
+ }
+}
+const selectedFiles=()=>[...$('#entries').querySelectorAll('input:checked')]
+function updateSelection(){
+ const n=selectedFiles().length
+ $('#remove').disabled=!n;$('#remove').textContent=n?'移入回收站 ('+n+')':'移入回收站'
+ $('#all').checked=!!n&&n===$('#entries').children.length
+}
+async function storage(){
+ const s=await (await api('storage','')).json(),entries=$('#entries')
+ $('#usage').textContent=(s.files||[]).length+' 个附件 · '+bytes(s.size)
+ $('#location').textContent=s.dir;$('#days').value=s.days;$('#days').dataset.old=s.days
+ entries.replaceChildren()
+ for(const i of s.files||[]){
+ const row=el('div','',entries);row.className='entry'
+ const cb=el('input','',row);cb.type='checkbox';cb.value=i.ID;cb.onchange=updateSelection;cb.setAttribute('aria-label',i.Stored)
+ el('span',i.Stored,row);el('small',bytes(i.Size),row)
+ el('button','定位',row).onclick=()=>desktop('folder',i)
+ el('button','移动到…',row).onclick=async()=>{if(await desktop('move',i))await storage()}
+ }
+ updateSelection()
+}
+$('#manage').onclick=async()=>{try{$('#status').textContent='';await storage();$('#storage').showModal()}catch(e){note.textContent=e.message}}
+$('#finish').onclick=()=>$('#storage').close()
+$('#browse').onclick=()=>desktop('folder')
+$('#all').onchange=e=>{for(const cb of $('#entries').querySelectorAll('input'))cb.checked=e.target.checked;updateSelection()}
+$('#remove').onclick=async()=>{
+ const list=selectedFiles()
+ if(!list.length||!confirm('将 '+list.length+' 个附件移入 Windows 回收站并移除聊天记录？'))return
+ $('#remove').disabled=true;$('#status').textContent=''
+ for(const cb of list){if(!await desktop('recycle',{ID:cb.value}))break}
+ await storage()
+}
+$('#days').onchange=async e=>{
+ const sel=e.target
+ if(sel.value!=='0'&&!confirm('自动将超过 '+sel.value+' 天的附件移入回收站，已有附件也会被清理。确定开启？')){sel.value=sel.dataset.old;return}
+ try{await api('retention?days='+sel.value,'');sel.dataset.old=sel.value}
+ catch(err){sel.value=sel.dataset.old;$('#status').textContent=err.message}
+}
 function photo(i,a,p){
  p.className='photo'
  const img=el('img','',p), actions=el('div','',a)
@@ -97,9 +171,10 @@ function photo(i,a,p){
  img.title=pc?'点击放大，也可以直接拖出':'轻点放大'
  const src='/preview?id='+i.ID
  actions.className='actions'
- const link=el('a','↓ '+i.Name,actions);link.href='/file?id='+i.ID;link.download=i.Name
+ const link=el('a',pc?'另存副本':'↓ '+i.Name,actions);link.href='/file?id='+i.ID;link.download=i.Name
  const copy=el('button','复制图片',actions);copy.hidden=!pc;copy.disabled=true
  copy.onclick=()=>copyPicture(img,note)
+ if(pc){el('small',i.Stored||i.Name,a);fileButtons(i,a)}
  img.onload=()=>{copy.disabled=false;if(a===feed.lastElementChild&&feed.scrollHeight-feed.scrollTop-feed.clientHeight<420)feed.scrollTop=feed.scrollHeight}
  img.onerror=()=>{
  if(i.Image==='image/heic'&&!img.src.includes('jpeg=1')){img.src=src+'&jpeg=1';return}
@@ -132,7 +207,11 @@ function render(items){
  el('small',i.From+' · '+new Date(i.Time).toLocaleString('zh-CN'),a)
  let p=el('p','',a)
  if(i.Image){photo(i,a,p)}else if(i.Name){
- let link=el('a','↓  '+i.Name,p);link.href='/file?id='+i.ID;link.download=i.Name
+ if(pc){
+ const title=el('button',i.Stored||i.Name,p);title.className='fileTitle';title.onclick=()=>desktop('open',i)
+ fileButtons(i,a)
+ let link=el('a','另存副本',a.lastElementChild);link.href='/file?id='+i.ID;link.download=i.Name
+ }else{let link=el('a','↓  '+i.Name,p);link.href='/file?id='+i.ID;link.download=i.Name}
  el('small',Math.ceil(i.Size/1024)+' KB',a)
  }else if(/^https?:\/\/\S+$/i.test(i.Text)){
  let link=el('a',i.Text,p);link.href=i.Text;link.target='_blank';link.rel='noopener noreferrer'
@@ -162,7 +241,7 @@ async function poll(){
  if(version && version!==uiVersion)$('#refresh').hidden=false
  const data=(await response.json())||[]
  state.textContent='● 本地服务已连接'
- const id=data.length?data[data.length-1].ID:'-'
+ const id=data.length?data[data.length-1].ID+'-'+(response.headers.get('X-AirBox-Count')||data.length):'-'
  if(id!==last)render(data)
  last=id
  }catch(e){
@@ -240,7 +319,7 @@ async function start(){
  if(key){history.replaceState(null,'','/');try{await api('pair',key)}catch(e){note.textContent=e.message;return}}
  if(pc){
  if(!key)await api('pair','')
- $('#pair').hidden=$('#quit').hidden=false
+ $('#manage').hidden=$('#pair').hidden=$('#quit').hidden=false;$('#saveLarge').textContent='另存原图副本'
 }
 $('#setup').hidden=false
  try{

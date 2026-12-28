@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,11 +35,15 @@ var port = ":47861"
 var local = "127.0.0.1" + port
 
 type Item struct {
+	Stored, FileID       string `json:",omitempty"`
 	ID, Name, Text, From string
 	Image                string `json:",omitempty"`
 	Size, Time           int64
 }
 type App struct {
+	Data       string
+	Days       int
+	Manage     sync.Mutex
 	shareIssue string
 	shareUntil time.Time
 	sync.Mutex
@@ -52,8 +57,9 @@ type App struct {
 	Stop                   chan struct{}
 }
 
-func token() string { return rand.Text() }
-func load(dir string) *App {
+func token() string        { return rand.Text() }
+func load(dir string) *App { return loadAt(dir, filepath.Join(dir, "Files")) }
+func loadAt(dir, data string) *App {
 	a := &App{Dir: dir, Admin: token(), Update: make(chan struct{}), Stop: make(chan struct{}, 1)}
 	raw, err := os.ReadFile(filepath.Join(dir, "history.json"))
 	if err == nil {
@@ -63,7 +69,18 @@ func load(dir string) *App {
 	} else if !os.IsNotExist(err) {
 		log.Fatal(err)
 	}
-	enrichImages(dir, a.Items)
+	a.Data = data
+	if err := a.prepare(); err != nil {
+		log.Fatal(err)
+	}
+	setting, _ := os.ReadFile(filepath.Join(dir, "retention"))
+	a.Days, _ = strconv.Atoi(string(setting))
+	for j, i := range a.Items {
+		if path, e := a.resolve(i); e == nil {
+			a.Items[j].Image = rasterType(path)
+		}
+	}
+
 	adminPath := filepath.Join(dir, "desktop")
 	if key, e := os.ReadFile(adminPath); e == nil && len(key) > 20 {
 		a.Admin = string(key)
@@ -227,13 +244,19 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	items, ch := a.Items, a.Update
 	a.Unlock()
 	switch r.Method + " " + p {
+	case "POST /open", "POST /folder", "POST /storage", "POST /retention", "POST /recycle", "POST /move":
+		if !pc || r.Header.Get("Origin") != "http://"+local {
+			deny()
+			return
+		}
+		a.desktop(w, r, items)
 	case "GET /list":
 		h.Set("X-AirBox-UI", uiVersion)
 		last := "-"
 		if len(items) > 0 {
-			last = items[len(items)-1].ID
+			last = items[len(items)-1].ID + "-" + strconv.Itoa(len(items))
 		}
-		if r.URL.Query().Get("last") == last {
+		if v := r.URL.Query().Get("last"); v == last || (len(items) > 0 && v == items[len(items)-1].ID) {
 			select {
 			case <-ch:
 			case <-time.After(25 * time.Second):
@@ -251,6 +274,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			a.Unlock()
 		}
+		h.Set("X-AirBox-Count", strconv.Itoa(len(items)))
 		if len(items) > 100 {
 			items = items[len(items)-100:]
 		}
@@ -258,13 +282,18 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET /file", "GET /preview":
 		for _, i := range items {
 			if i.ID == r.URL.Query().Get("id") && i.Name != "" {
+				path, err := a.resolve(i)
+				if err != nil {
+					http.NotFound(w, r)
+					return
+				}
 				if p == "/preview" {
-					preview(w, r, filepath.Join(a.Dir, i.ID+".bin"))
+					preview(w, r, path)
 					return
 				}
 				h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": i.Name}))
 				h.Set("Content-Type", "application/octet-stream")
-				http.ServeFile(w, r, filepath.Join(a.Dir, i.ID+".bin"))
+				http.ServeFile(w, r, path)
 				return
 			}
 		}
@@ -280,24 +309,18 @@ func (a *App) receive(w http.ResponseWriter, body io.Reader, name string, file, 
 	if pc {
 		i.From = "Windows"
 	}
-	path := filepath.Join(a.Dir, i.ID+".bin")
+	path := ""
 	if file {
-		i.Name = filepath.Base(name)
-		if len(i.Name) > 800 || i.Name == "." || strings.ContainsAny(i.Name, "\r\n") {
+		if name == "" || len(name) > 800 || strings.ContainsAny(name, "\r\n") {
 			http.Error(w, "文件名无效", 400)
 			return
 		}
-		f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if e != nil {
-			http.Error(w, "无法保存文件", 500)
+		i.Name = cleanName(name)
+		if err := storeFile(a.Data, &i, body, false); err != nil {
+			http.Error(w, "无法保存附件，请检查存储目录、空间和连接", 500)
 			return
 		}
-		i.Size, e = io.Copy(f, body)
-		if f.Close() != nil || e != nil {
-			os.Remove(path)
-			http.Error(w, "传输中断", 500)
-			return
-		}
+		path = filepath.Join(a.Data, i.Stored)
 	} else {
 		b, e := io.ReadAll(io.LimitReader(body, 65537))
 		if e != nil {
@@ -509,7 +532,8 @@ func main() {
 		exec.Command("rundll32", "url.dll,FileProtocolHandler", "http://"+local+"/").Start()
 		return
 	}
-	a := load(dir)
+	a := loadAt(dir, dataFolder(dir))
+	go a.cleanExpired()
 	s := &http.Server{Handler: a, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	go s.Serve(ln)
 	go a.listenLAN(s)

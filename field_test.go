@@ -63,7 +63,7 @@ func TestRawShortcuts(t *testing.T) {
 		if !strings.HasSuffix(i.Name, tc.suffix) {
 			t.Fatal(i.Name)
 		}
-		data, e := os.ReadFile(filepath.Join(a.Dir, i.ID+".bin"))
+		data, e := os.ReadFile(filepath.Join(a.Data, i.Stored))
 		if e != nil || string(data) != tc.data {
 			t.Fatal("data mismatch")
 		}

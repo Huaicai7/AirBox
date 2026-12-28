@@ -68,7 +68,7 @@ func TestResumeAndShortcut(t *testing.T) {
 	form.Close()
 	post(host, path, form.FormDataContentType(), b.String(), "", 200)
 	i := a.Items[1]
-	raw, _ := os.ReadFile(filepath.Join(dir, i.ID+".bin"))
+	raw, _ := os.ReadFile(filepath.Join(a.Data, i.Stored))
 	if i.Name != "图片.png" || string(raw) != "image\x00bytes" {
 		t.Fatal("multipart")
 	}

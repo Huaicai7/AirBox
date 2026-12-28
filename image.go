@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"strings"
+
 	"syscall"
 	"time"
 )
@@ -88,13 +88,4 @@ func preview(w http.ResponseWriter, r *http.Request, path string) {
 	}
 	h.Set("Content-Type", typ)
 	http.ServeFile(w, r, path)
-}
-
-func enrichImages(dir string, items []Item) {
-	for j := range items {
-		i := &items[j]
-		if i.Name != "" && !strings.ContainsAny(i.ID, "/\\:") {
-			i.Image = rasterType(dir + string(os.PathSeparator) + i.ID + ".bin")
-		}
-	}
 }
