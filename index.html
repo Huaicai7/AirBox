@@ -27,7 +27,7 @@ section{overflow:auto;padding:20px;flex:1}article{display:flex;flex-direction:co
 body.dropping main:after{content:'松开发送图片或文件';position:fixed;inset:16px;display:grid;place-items:center;border:3px dashed #5364ec;border-radius:24px;color:#253dbd;background:#eef2ffeb;font-weight:600;pointer-events:none}
 </style>
 <main><header><i>↗</i><div><b>AirBox</b><br><small id="state">正在连接…</small></div><button id="setup" hidden>快捷发送</button><button id="pair" hidden>手机配对</button><button id="quit" hidden>退出</button></header>
-<section id="feed"></section><aside id="note"></aside>
+<button id="refresh" hidden>AirBox 已更新 · 点击刷新，保留输入框文字</button><section id="feed"></section><aside id="note"></aside>
 <footer><input type="file" hidden multiple id="files"><button id="pick" aria-label="添加文件">＋</button><form><textarea rows="1" placeholder="发送文字、链接或粘贴截图"></textarea><button id="send">发送</button></form></footer></main>
 <dialog><b>用 iPhone 相机扫码</b><div id="codes"></div><small>仅在可信 Wi-Fi 下使用 · 明文传输<br>二维码 3 分钟有效，新手机配对后旧手机失效</small><br><br><button id="close">完成</button></dialog>
 <dialog id="guide">
@@ -41,8 +41,10 @@ body.dropping main:after{content:'松开发送图片或文件';position:fixed;in
 <li>新建“发到 AirBox”，先搜索并添加“获取 URL 内容”。收起搜索面板，点底部 ⓘ，开启“在共享表单中显示”。</li>
 <li>点“如果没有输入”下的“继续”，选“获取剪贴板”。把下方完整专用地址粘贴到“获取 URL 内容”的 URL 位置。</li>
 <li>展开选项，方法选 POST，请求体选“表单”。添加一个“文件”字段，名称填 <strong>item</strong>，值从变量列表选“快捷指令输入”，不要手打。每次分享一项。</li>
-<li>添加“显示结果”以确认发送。首次运行允许访问局域网。若只传文字或网址，也可将字段类型改为“文本”。</li>
+<li>添加“显示结果”以确认发送。首次运行允许访问局域网。</li>
 </ol>
+<h3>分享网址和文字</h3>
+<div>长按原快捷指令，复制为“发链接到 AirBox”。在副本的 POST 表单里删除“文件”字段，添加“文本”字段，键仍填 <strong>item</strong>，值选择“快捷指令输入”。保留原指令用于图片和文件。若看到 WFURLContentItem 报错，请改用链接副本。</div>
 <small>长按复制，地址含上传凭据，请勿外传。重新配对后需更新。</small>
 <textarea readonly id="endpoint" rows="4"></textarea>
 <button id="alternate" hidden>切换为当前 IP 地址</button>
@@ -143,10 +145,19 @@ function render(items){
  }
  if(atBottom)feed.scrollTop=feed.scrollHeight
 }
+const uiVersion='__UI_VERSION__'
+$('#refresh').onclick=()=>{
+ if(busy){note.textContent='请等发送完成后再刷新';return}
+ if(msg.value)sessionStorage.setItem('airbox-draft',msg.value)
+ location.reload()
+}
 async function poll(){
  while(!stopped){
  try{
- const data=(await (await api('list?last='+last)).json())||[]
+ const response=await api('list?last='+last)
+ const version=response.headers.get('X-AirBox-UI')
+ if(version && version!==uiVersion)$('#refresh').hidden=false
+ const data=(await response.json())||[]
  state.textContent='● 本地服务已连接'
  const id=data.length?data[data.length-1].ID:'-'
  if(id!==last)render(data)
@@ -229,6 +240,10 @@ async function start(){
  $('#pair').hidden=$('#quit').hidden=false
 }
 $('#setup').hidden=false
+ try{
+ const draft=sessionStorage.getItem('airbox-draft')
+ if(draft){msg.value=draft;sessionStorage.removeItem('airbox-draft')}
+ }catch{}
  poll()
 }
 start()

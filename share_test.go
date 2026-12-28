@@ -72,6 +72,15 @@ func TestResumeAndShortcut(t *testing.T) {
 	if i.Name != "图片.png" || string(raw) != "image\x00bytes" {
 		t.Fatal("multipart")
 	}
+	var text bytes.Buffer
+	fields := multipart.NewWriter(&text)
+	link := "https://m.bilibili.com/video/example?a=1&b=2"
+	fields.WriteField("item", link)
+	fields.Close()
+	post(host, path, fields.FormDataContentType(), text.String(), "", 200)
+	if a.Items[2].Text != link || a.Items[2].Name != "" {
+		t.Fatal("URL should be text")
+	}
 	a.Phone = token()
 	post(host, path, "text/plain", "old", "", 403)
 }

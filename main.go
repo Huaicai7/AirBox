@@ -24,7 +24,10 @@ import (
 )
 
 //go:embed index.html
-var page []byte
+var templateHTML []byte
+
+var uiVersion = fmt.Sprintf("%x", sha256.Sum256(templateHTML))[:12]
+var page = []byte(strings.Replace(string(templateHTML), "__UI_VERSION__", uiVersion, 1))
 
 var port = ":47861"
 var local = "127.0.0.1" + port
@@ -222,6 +225,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.Unlock()
 	switch r.Method + " " + p {
 	case "GET /list":
+		h.Set("X-AirBox-UI", uiVersion)
 		last := "-"
 		if len(items) > 0 {
 			last = items[len(items)-1].ID
