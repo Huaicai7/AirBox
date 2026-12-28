@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -408,16 +409,49 @@ func (a *App) inbox(out http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.URL.Query().Get("name")
-	if name == "" && !strings.HasPrefix(typ, "text/") && typ != "" {
-		ext, _ := mime.ExtensionsByType(typ)
-		name = "AirBox-" + time.Now().Format("20060102-150405")
-		if len(ext) > 0 {
-			name += ext[0]
-		} else {
-			name += ".bin"
+	if name == "" {
+		_, params, _ := mime.ParseMediaType(r.Header.Get("Content-Disposition"))
+		name = params["filename"]
+	}
+	body := bufio.NewReader(r.Body)
+	head, err := body.Peek(512)
+	if err != nil && err != io.EOF {
+		http.Error(w, "读取文件中断", 400)
+		return
+	}
+	if len(head) == 0 {
+		http.Error(w, "没有收到文件，请在请求体的文件位置选择原始快捷指令输入", 400)
+		return
+	}
+	if typ == "" || typ == "application/octet-stream" {
+		guessed, _, _ := mime.ParseMediaType(http.DetectContentType(head))
+		if len(head) >= 12 && string(head[4:8]) == "ftyp" {
+			switch string(head[8:12]) {
+			case "heic", "heix", "hevc", "hevx", "mif1":
+				guessed = "image/heic"
+			case "avif", "avis":
+				guessed = "image/avif"
+			case "qt  ":
+				guessed = "video/quicktime"
+			}
+		}
+		if typ == "" || !strings.HasPrefix(guessed, "text/") {
+			typ = guessed
 		}
 	}
-	a.receive(w, r.Body, name, name != "", false)
+	if name == "" && (!strings.HasPrefix(typ, "text/") || r.URL.Query().Get("raw") == "1") {
+		suffix := map[string]string{"image/jpeg": ".jpg", "image/png": ".png", "image/heic": ".heic", "image/heif": ".heif", "video/quicktime": ".mov", "video/mp4": ".mp4", "text/plain": ".txt", "application/octet-stream": ".bin"}[typ]
+		if suffix == "" {
+			ext, _ := mime.ExtensionsByType(typ)
+			if len(ext) > 0 {
+				suffix = ext[0]
+			} else {
+				suffix = ".bin"
+			}
+		}
+		name = "AirBox-" + time.Now().Format("20060102-150405.000") + suffix
+	}
+	a.receive(w, body, name, name != "", false)
 }
 
 // Windows can start the app before Wi-Fi has acquired an address.
