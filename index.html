@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>AirBox · 随手传</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef2f7;color:#18233d;font:15px system-ui,sans-serif}
+main{max-width:820px;margin:auto;height:100vh;height:100dvh;background:#f8f9fd;display:flex;flex-direction:column}
+header,footer,form{display:flex;align-items:center;gap:10px}header,footer{padding:16px 18px;background:white}header{border-bottom:1px solid #e6eaf3}b{font-size:21px;letter-spacing:-.7px}i{background:#4255ed;color:white;border-radius:12px;font: bold 24px system-ui;padding:3px 9px}small{color:#63728b;font-size:12px}header div{flex:1}button,textarea{font:inherit;border:0;border-radius:13px;background:#eef1fa;padding:11px;color:#3445bc}button{cursor:pointer;font-weight:600}button:disabled{opacity:.5}
+section{overflow:auto;padding:20px;flex:1}article{display:flex;flex-direction:column;align-items:flex-start;margin-bottom:16px;gap:5px}.mine{align-items:flex-end}p{margin:0;padding:12px 16px;background:#e9edf5;white-space:pre-wrap;overflow-wrap:anywhere;max-width:86%;border-radius:17px 17px 17px 3px;line-height:1.55}.mine p,#send{background:#4153df;color:white}.mine p{border-radius:17px 17px 3px 17px}a{color:inherit}form,textarea{flex:1;min-width:0}textarea{resize:none;color:inherit;background:#f4f6fa}footer{padding-bottom:max(16px,env(safe-area-inset-bottom))}dialog{border:none;border-radius:22px;max-width:94%;text-align:center;color:inherit}dialog::backdrop{background:#14234366}img{width:215px;display:block;margin:auto}aside{text-align:center;padding:6px;color:#536181;font-size:13px}#empty{text-align:center;margin:18vh auto;color:#64718b}h2{color:#233353}#pick{font-size:22px;padding:6px 12px}
+</style>
+<main><header><i>↗</i><div><b>AirBox</b><br><small id="state">正在连接…</small></div><button id="pair" hidden>手机配对</button><button id="quit" hidden>退出</button></header>
+<section id="feed"></section><aside id="note"></aside>
+<footer><input type="file" hidden multiple id="files"><button id="pick" aria-label="添加文件">＋</button><form><textarea rows="1" placeholder="发送文字、链接或粘贴截图"></textarea><button id="send">发送</button></form></footer></main>
+<dialog><b>用 iPhone 相机扫码</b><div id="codes"></div><small>仅在可信 Wi-Fi 下使用 · 明文传输<br>二维码 3 分钟有效，新手机配对后旧手机失效</small><br><br><button id="close">完成</button></dialog>
+<script>
+const $=s=>document.querySelector(s), pc=location.hostname==='127.0.0.1', feed=$('section'), msg=$('textarea'), note=$('aside'), state=$('#state')
+let last='', busy=false, stopped=false
+async function api(path,body){
+ const r=await fetch('/'+path,body===undefined?{}:{method:'POST',headers:{'X-Airbox':'1'},body})
+ if(!r.ok){let e=new Error(await r.text());e.status=r.status;throw e}
+ return r
+}
+function el(tag,text,parent){let v=document.createElement(tag);v.textContent=text;parent.append(v);return v}
+function render(items){
+ let atBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<85
+ feed.replaceChildren()
+ if(!items.length){
+ let d=el('div','',feed);d.id='empty'
+ el('h2',pc?'把文件送到手机':'把文件送到电脑',d)
+ el('div',pc?'首次使用请点「手机配对」扫码':'点 ＋ 选择照片或文件',d)
+ }
+ for(let i of items){
+ let a=el('article','',feed)
+ if((i.From==='Windows')===pc)a.className='mine'
+ el('small',i.From+' · '+new Date(i.Time).toLocaleString('zh-CN'),a)
+ let p=el('p','',a)
+ if(i.Name){
+ let link=el('a','↓  '+i.Name,p);link.href='/file?id='+i.ID;link.download=i.Name
+ el('small',Math.ceil(i.Size/1024)+' KB',a)
+ }else if(/^https?:\/\/\S+$/i.test(i.Text)){
+ let link=el('a',i.Text,p);link.href=i.Text;link.target='_blank';link.rel='noopener noreferrer'
+ }else p.textContent=i.Text
+ }
+ if(atBottom)feed.scrollTop=feed.scrollHeight
+}
+async function poll(){
+ while(!stopped){
+ try{
+ const data=(await (await api('list?last='+last)).json())||[]
+ state.textContent='● 本地服务已连接'
+ const id=data.length?data[data.length-1].ID:'-'
+ if(id!==last)render(data)
+ last=id
+ }catch(e){
+ if(stopped)return
+ state.textContent=e.status===403?'请重新配对':'正在重连…'
+ if(e.status===403){note.textContent=pc?'请双击 AirBox.exe 重新打开':'请扫描电脑上的新二维码';return}
+ await new Promise(r=>setTimeout(r,3000))
+ }
+ }
+}
+async function send(files){
+ if(busy)return
+ let text=msg.value
+ if(!files.length&&!text.trim())return
+ busy=true;$('#send').disabled=true
+ try{
+ if(files.length)for(const f of files){note.textContent='正在发送 '+f.name;await api('send?name='+encodeURIComponent(f.name),f)}
+ else{await api('send',text);if(msg.value===text)msg.value=''}
+ note.textContent='';feed.scrollTop=feed.scrollHeight
+ }catch(e){note.textContent='发送失败 · '+e.message}
+ finally{busy=false;$('#send').disabled=false}
+}
+$('form').onsubmit=e=>{e.preventDefault();send([])}
+msg.onkeydown=e=>{if(pc&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send([])}}
+$('#pick').onclick=()=>$('#files').click()
+$('#files').onchange=e=>{send([...e.target.files]);e.target.value=''}
+document.onpaste=e=>{if(e.clipboardData.files.length){e.preventDefault();send([...e.clipboardData.files])}}
+document.ondragover=e=>e.preventDefault()
+document.ondrop=e=>{e.preventDefault();send([...e.dataTransfer.files])}
+$('#close').onclick=()=>$('dialog').close()
+$('#pair').onclick=async()=>{
+ const codes=await (await api('qr','')).json(),box=$('#codes')
+ box.replaceChildren()
+ for(let host in codes){el('img','',box).src='data:image/png;base64,'+codes[host];el('small',host,box)}
+ if(!box.children.length)box.textContent='请连接局域网后退出并重启 AirBox'
+ $('dialog').showModal()
+}
+$('#quit').onclick=async()=>{if(confirm('将中断所有传输并退出 AirBox，确定吗？')){stopped=true;await api('stop','');$('main').textContent='AirBox 已退出，可以关闭此页面。'}}
+async function start(){
+ const key=location.hash.slice(1)
+ if(key){history.replaceState(null,'','/');try{await api('pair',key)}catch(e){note.textContent=e.message;return}}
+ if(pc)$('#pair').hidden=$('#quit').hidden=false
+ poll()
+}
+start()
+</script></html>

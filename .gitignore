@@ -1,0 +1,8 @@
+*.exe
+*.zip
+*.bin
+*.tmp
+device
+history.json
+.vscode/
+.idea/
