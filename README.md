@@ -1,5 +1,7 @@
 # AirBox · 随手传
 
+**简体中文** · [English](README.en.md)
+
 **给自己的 iPhone 和 Windows 电脑用的局域网文件传输助手。** 两台设备连上同一个可信局域网，就能互发照片、文件、文字和链接。电脑不用登录微信，手机用 Safari 即可，无需安装专用 App。
 
 ## 为什么做 AirBox
