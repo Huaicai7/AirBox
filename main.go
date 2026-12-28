@@ -2,6 +2,9 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -23,8 +26,8 @@ import (
 //go:embed index.html
 var page []byte
 
-const port = ":47861"
-const local = "127.0.0.1" + port
+var port = ":47861"
+var local = "127.0.0.1" + port
 
 type Item struct {
 	ID, Name, Text, From string
@@ -34,6 +37,8 @@ type App struct {
 	sync.Mutex
 	Dir, Admin, Phone, Pin string
 	Until                  time.Time
+	Move                   string
+	MoveUntil              time.Time
 	Hosts                  []string
 	Items                  []Item
 	Update                 chan struct{}
@@ -49,6 +54,12 @@ func load(dir string) *App {
 			log.Fatal(err)
 		}
 	} else if !os.IsNotExist(err) {
+		log.Fatal(err)
+	}
+	adminPath := filepath.Join(dir, "desktop")
+	if key, e := os.ReadFile(adminPath); e == nil && len(key) > 20 {
+		a.Admin = string(key)
+	} else if err := a.save("desktop", []byte(a.Admin)); err != nil {
 		log.Fatal(err)
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "device"))
@@ -88,12 +99,14 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
 	peer := net.ParseIP(ip)
 	pc := r.Host == local && peer.IsLoopback()
-	allowed := pc
+	allowed := pc || (peer.IsPrivate() && strings.EqualFold(r.Host, stable()))
+	a.Lock()
 	for _, v := range a.Hosts {
 		if r.Host == v && peer.IsPrivate() {
 			allowed = true
 		}
 	}
+	a.Unlock()
 	if !allowed || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+r.Host) {
 		deny()
 		return
@@ -102,6 +115,17 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if p == "/" && r.Method == "GET" {
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(page)
+		return
+	}
+	if p == "/inbox" && r.Method == "POST" && !pc && r.Header.Get("Origin") == "" {
+		a.Lock()
+		ok := a.Phone != "" && r.URL.Query().Get("key") == shareKey(a.Phone)
+		a.Unlock()
+		if !ok {
+			deny()
+			return
+		}
+		a.inbox(w, r)
 		return
 	}
 	if r.Method == "POST" {
@@ -119,10 +143,13 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(io.LimitReader(r.Body, 100))
 		key := a.Admin
 		if pc {
-			if string(b) != key {
+			if string(b) != key && !(len(b) == 0 && r.Header.Get("Origin") == "http://"+local) {
 				deny()
 				return
 			}
+		} else if a.Move != "" && string(b) == a.Move && time.Now().Before(a.MoveUntil) && strings.EqualFold(r.Host, stable()) {
+			key = a.Phone
+			a.Move = ""
 		} else {
 			if a.Pin == "" || string(b) != a.Pin || time.Now().After(a.Until) {
 				deny()
@@ -134,6 +161,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			a.Phone = key
+			a.Move = ""
 			a.Pin = ""
 		}
 		http.SetCookie(w, &http.Cookie{Name: "ab", Value: key, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 31536000})
@@ -145,6 +173,23 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deny()
 		return
 	}
+	if p == "/setup" && r.Method == "POST" {
+		defer a.Unlock()
+		info := map[string]string{"home": "http://" + stable() + "/"}
+		if !pc && !strings.EqualFold(r.Host, stable()) {
+			a.Move = token()
+			a.MoveUntil = time.Now().Add(3 * time.Minute)
+			info["move"] = info["home"] + "#" + a.Move
+		}
+		if a.Phone != "" {
+			info["url"] = info["home"] + "inbox?key=" + shareKey(a.Phone)
+			if !pc {
+				info["current"] = "http://" + r.Host + "/inbox?key=" + shareKey(a.Phone)
+			}
+		}
+		json.NewEncoder(w).Encode(info)
+		return
+	}
 	if !pc && (p == "/stop" || p == "/qr") {
 		a.Unlock()
 		deny()
@@ -154,9 +199,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.Pin = token()
 		a.Until = time.Now().Add(3 * time.Minute)
 		pin := a.Pin
+		hosts := append([]string{stable()}, a.Hosts...)
 		a.Unlock()
 		codes := map[string][]byte{}
-		for _, v := range a.Hosts {
+		for _, v := range hosts {
 			codes[v], _ = qr.Encode("http://"+v+"/#"+pin, qr.Medium, 256)
 		}
 		json.NewEncoder(w).Encode(codes)
@@ -204,44 +250,138 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		http.NotFound(w, r)
 	case "POST /send":
-		i := Item{ID: token(), From: "iPhone", Time: time.Now().UnixMilli()}
-		if pc {
-			i.From = "Windows"
-		}
-		path := filepath.Join(a.Dir, i.ID+".bin")
-		if r.URL.Query().Has("name") {
-			i.Name = filepath.Base(r.URL.Query().Get("name"))
-			if len(i.Name) > 800 || i.Name == "." || strings.ContainsAny(i.Name, "\r\n") {
-				http.Error(w, "文件名无效", 400)
-				return
-			}
-			f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-			if e != nil {
-				http.Error(w, "无法保存文件", 500)
-				return
-			}
-			i.Size, e = io.Copy(f, r.Body)
-			if f.Close() != nil || e != nil {
-				os.Remove(path)
-				http.Error(w, "传输中断", 500)
-				return
-			}
-		} else {
-			b, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 65536))
-			if e != nil || len(b) == 0 {
-				http.Error(w, "文字限 64 KB", 400)
-				return
-			}
-			i.Text = string(b)
-		}
-		if a.add(i) != nil {
-			if i.Name != "" {
-				os.Remove(path)
-			}
-			http.Error(w, "无法保存记录", 500)
-		}
+		a.receive(w, r.Body, r.URL.Query().Get("name"), r.URL.Query().Has("name"), pc)
 	default:
 		http.NotFound(w, r)
+	}
+}
+func (a *App) receive(w http.ResponseWriter, body io.Reader, name string, file, pc bool) {
+	i := Item{ID: token(), From: "iPhone", Time: time.Now().UnixMilli()}
+	if pc {
+		i.From = "Windows"
+	}
+	path := filepath.Join(a.Dir, i.ID+".bin")
+	if file {
+		i.Name = filepath.Base(name)
+		if len(i.Name) > 800 || i.Name == "." || strings.ContainsAny(i.Name, "\r\n") {
+			http.Error(w, "文件名无效", 400)
+			return
+		}
+		f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if e != nil {
+			http.Error(w, "无法保存文件", 500)
+			return
+		}
+		i.Size, e = io.Copy(f, body)
+		if f.Close() != nil || e != nil {
+			os.Remove(path)
+			http.Error(w, "传输中断", 500)
+			return
+		}
+	} else {
+		b, e := io.ReadAll(io.LimitReader(body, 65537))
+		if e != nil || len(b) == 0 || len(b) > 65536 {
+			http.Error(w, "文字限 64 KB", 400)
+			return
+		}
+		i.Text = string(b)
+	}
+	if a.add(i) != nil {
+		if i.Name != "" {
+			os.Remove(path)
+		}
+		http.Error(w, "无法保存记录", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	io.WriteString(w, "已发送到 AirBox")
+}
+func stable() string {
+	name, _ := os.Hostname()
+	return strings.ToLower(strings.Split(name, ".")[0]) + ".local" + port
+}
+func shareKey(phone string) string {
+	sum := sha256.Sum256([]byte("AirBox/upload/v1/" + phone))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+func (a *App) inbox(w http.ResponseWriter, r *http.Request) {
+	typ, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if typ == "multipart/form-data" {
+		mr, err := r.MultipartReader()
+		if err == nil {
+			for {
+				part, e := mr.NextPart()
+				if e != nil {
+					break
+				}
+				if part.FormName() != "item" {
+					continue
+				}
+				name := part.FileName()
+				a.receive(w, part, name, name != "", false)
+				return
+			}
+		}
+		http.Error(w, "请使用 item 字段", 400)
+		return
+	}
+	if typ == "application/x-www-form-urlencoded" {
+		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+		if r.ParseForm() != nil {
+			http.Error(w, "表单错误", 400)
+			return
+		}
+		a.receive(w, strings.NewReader(r.PostForm.Get("item")), "", false, false)
+		return
+	}
+	name := r.URL.Query().Get("name")
+	if name == "" && !strings.HasPrefix(typ, "text/") && typ != "" {
+		ext, _ := mime.ExtensionsByType(typ)
+		name = "AirBox-" + time.Now().Format("20060102-150405")
+		if len(ext) > 0 {
+			name += ext[0]
+		} else {
+			name += ".bin"
+		}
+	}
+	a.receive(w, r.Body, name, name != "", false)
+}
+
+// Windows can start the app before Wi-Fi has acquired an address.
+func (a *App) listenLAN(s *http.Server) {
+	active := map[string]net.Listener{}
+	for {
+		ips, err := net.InterfaceAddrs()
+		if err == nil {
+			wanted := map[string]bool{}
+			for _, addr := range ips {
+				ip, _, _ := net.ParseCIDR(addr.String())
+				if ip.To4() == nil || !ip.IsPrivate() {
+					continue
+				}
+				host := ip.String() + port
+				wanted[host] = true
+				if active[host] == nil {
+					if l, e := net.Listen("tcp4", host); e == nil {
+						active[host] = l
+						go s.Serve(l)
+					}
+				}
+			}
+			var hosts []string
+			for host, l := range active {
+				if !wanted[host] {
+					l.Close()
+					delete(active, host)
+				} else {
+					hosts = append(hosts, host)
+				}
+			}
+			a.Lock()
+			a.Hosts = hosts
+			a.Unlock()
+		}
+		time.Sleep(10 * time.Second)
 	}
 }
 func main() {
@@ -253,33 +393,23 @@ func main() {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		log.Fatal(err)
 	}
+	quiet := len(os.Args) > 1 && os.Args[1] == "--background"
 	ln, e := net.Listen("tcp4", local)
 	if e != nil {
+		if quiet {
+			return
+		}
 		exec.Command("rundll32", "url.dll,FileProtocolHandler", "http://"+local+"/").Start()
 		return
 	}
 	a := load(dir)
-	ls := []net.Listener{ln}
-	ips, _ := net.InterfaceAddrs()
-	for _, addr := range ips {
-		ip, _, _ := net.ParseCIDR(addr.String())
-		if ip.To4() == nil || !ip.IsPrivate() {
-			continue
-		}
-		host := ip.String() + port
-		if l, e := net.Listen("tcp4", host); e == nil {
-			ls = append(ls, l)
-			a.Hosts = append(a.Hosts, host)
-		}
-	}
 	s := &http.Server{Handler: a, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
-	for _, l := range ls {
-		go s.Serve(l)
-	}
+	go s.Serve(ln)
+	go a.listenLAN(s)
 	u := "http://" + local + "/#" + url.PathEscape(a.Admin)
 	if len(os.Args) > 1 && os.Args[1] == "--test" {
 		fmt.Println(u)
-	} else {
+	} else if !quiet {
 		exec.Command("rundll32", "url.dll,FileProtocolHandler", u).Start()
 	}
 	<-a.Stop

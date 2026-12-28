@@ -6,11 +6,36 @@
 main{max-width:820px;margin:auto;height:100vh;height:100dvh;background:#f8f9fd;display:flex;flex-direction:column}
 header,footer,form{display:flex;align-items:center;gap:10px}header,footer{padding:16px 18px;background:white}header{border-bottom:1px solid #e6eaf3}b{font-size:21px;letter-spacing:-.7px}i{background:#4255ed;color:white;border-radius:12px;font: bold 24px system-ui;padding:3px 9px}small{color:#63728b;font-size:12px}header div{flex:1}button,textarea{font:inherit;border:0;border-radius:13px;background:#eef1fa;padding:11px;color:#3445bc}button{cursor:pointer;font-weight:600}button:disabled{opacity:.5}
 section{overflow:auto;padding:20px;flex:1}article{display:flex;flex-direction:column;align-items:flex-start;margin-bottom:16px;gap:5px}.mine{align-items:flex-end}p{margin:0;padding:12px 16px;background:#e9edf5;white-space:pre-wrap;overflow-wrap:anywhere;max-width:86%;border-radius:17px 17px 17px 3px;line-height:1.55}.mine p,#send{background:#4153df;color:white}.mine p{border-radius:17px 17px 3px 17px}a{color:inherit}form,textarea{flex:1;min-width:0}textarea{resize:none;color:inherit;background:#f4f6fa}footer{padding-bottom:max(16px,env(safe-area-inset-bottom))}dialog{border:none;border-radius:22px;max-width:94%;text-align:center;color:inherit}dialog::backdrop{background:#14234366}img{width:215px;display:block;margin:auto}aside{text-align:center;padding:6px;color:#536181;font-size:13px}#empty{text-align:center;margin:18vh auto;color:#64718b}h2{color:#233353}#pick{font-size:22px;padding:6px 12px}
+
+#guide{width:420px;text-align:left;padding:22px;line-height:1.6;overflow-wrap:anywhere}
+#guide textarea{width:100%;font:14px monospace;resize:none}
+#guide h3{margin:12px 0 4px}#guide li{margin:6px 0}
+#guide ol{padding-left:22px}#guide button{margin-top:10px}
+#guide a{color:#4153df;font-weight:bold}
+@media(max-width:540px){header{gap:6px;padding:12px 10px}header button{font-size:13px;padding:9px}header small{font-size:11px}}
 </style>
-<main><header><i>↗</i><div><b>AirBox</b><br><small id="state">正在连接…</small></div><button id="pair" hidden>手机配对</button><button id="quit" hidden>退出</button></header>
+<main><header><i>↗</i><div><b>AirBox</b><br><small id="state">正在连接…</small></div><button id="setup" hidden>快捷发送</button><button id="pair" hidden>手机配对</button><button id="quit" hidden>退出</button></header>
 <section id="feed"></section><aside id="note"></aside>
 <footer><input type="file" hidden multiple id="files"><button id="pick" aria-label="添加文件">＋</button><form><textarea rows="1" placeholder="发送文字、链接或粘贴截图"></textarea><button id="send">发送</button></form></footer></main>
 <dialog><b>用 iPhone 相机扫码</b><div id="codes"></div><small>仅在可信 Wi-Fi 下使用 · 明文传输<br>二维码 3 分钟有效，新手机配对后旧手机失效</small><br><br><button id="close">完成</button></dialog>
+<dialog id="guide">
+<b>把 AirBox 放到手边</b>
+<div id="home"></div>
+<h3>从微信发送</h3>
+<div>微信有“用其他应用打开”或系统分享按钮时，选下方配置的“发到 AirBox”。只有“复制”时，复制链接或图片后，在 AirBox 输入框长按粘贴。图片粘贴后立即发送。</div>
+<div id="instructions">
+<h3>一次设置 · iPhone 快捷指令</h3>
+<ol>
+<li>新建“发到 AirBox”，详情里打开“在共享表单中显示”，接收图像、文件、URL 和文本。无输入时可选“获取剪贴板”。</li>
+<li>添加“获取 URL 内容”，把下面的专用地址粘贴为 URL。</li>
+<li>展开选项，方法选 POST，请求体选“表单”。添加一个“文件”字段，名称填 <strong>item</strong>，值选“快捷指令输入”。每次分享一项。</li>
+<li>添加“显示结果”以确认发送。首次运行允许访问局域网。若只传文字或网址，也可将字段类型改为“文本”。</li>
+</ol>
+<small>长按复制，地址含上传凭据，请勿外传。重新配对后需更新。</small>
+<textarea readonly id="endpoint" rows="4"></textarea>
+<button id="alternate" hidden>切换为当前 IP 地址</button>
+</div>
+<br><button id="done">完成</button></dialog>
 <script>
 const $=s=>document.querySelector(s), pc=location.hostname==='127.0.0.1', feed=$('section'), msg=$('textarea'), note=$('aside'), state=$('#state')
 let last='', busy=false, stopped=false
@@ -38,7 +63,12 @@ function render(items){
  el('small',Math.ceil(i.Size/1024)+' KB',a)
  }else if(/^https?:\/\/\S+$/i.test(i.Text)){
  let link=el('a',i.Text,p);link.href=i.Text;link.target='_blank';link.rel='noopener noreferrer'
- }else p.textContent=i.Text
+  }else{
+ for(const part of i.Text.split(/(https?:\/\/[^\s，。！？]+)/ig)){
+ if(/^https?:/i.test(part)){let link=el('a',part,p);link.href=part;link.target='_blank';link.rel='noopener noreferrer'}
+ else p.append(document.createTextNode(part))
+ }
+ }
  }
  if(atBottom)feed.scrollTop=feed.scrollHeight
 }
@@ -81,15 +111,37 @@ $('#close').onclick=()=>$('dialog').close()
 $('#pair').onclick=async()=>{
  const codes=await (await api('qr','')).json(),box=$('#codes')
  box.replaceChildren()
- for(let host in codes){el('img','',box).src='data:image/png;base64,'+codes[host];el('small',host,box)}
+ for(let host of Object.keys(codes).sort((a,b)=>Number(b.includes('.local:'))-Number(a.includes('.local:')))){el('img','',box).src='data:image/png;base64,'+codes[host];el('small',host+(host.includes('.local:')?' · 固定入口，优先扫码':' · 备用'),box)}
  if(!box.children.length)box.textContent='请连接局域网后退出并重启 AirBox'
  $('dialog').showModal()
 }
 $('#quit').onclick=async()=>{if(confirm('将中断所有传输并退出 AirBox，确定吗？')){stopped=true;await api('stop','');$('main').textContent='AirBox 已退出，可以关闭此页面。'}}
+$('#done').onclick=()=>$('#guide').close()
+$('#endpoint').onclick=e=>e.target.select()
+$('#setup').onclick=async()=>{
+ try{
+ const info=await (await api('setup','')).json(),home=$('#home')
+ home.replaceChildren()
+ if(pc)el('div','手机固定地址 '+info.home+' · 请在已配对的 iPhone 上打开“快捷发送”完成设置。',home)
+ else{
+ if(info.move)el('a','打开固定地址（沿用本次配对）',home).href=info.move
+ el('div','用 Safari 打开后，点分享 → 添加到主屏幕。如有“作为网页 App 打开”选项，请关闭以沿用 Safari 配对。固定地址无法连接时，可收藏当前 IP 页面。',home)
+ }
+ $('#instructions').hidden=!info.url
+ $('#endpoint').value=info.url||''
+ $('#alternate').hidden=!info.current||info.current===info.url
+ $('#alternate').onclick=()=>{const alt=$('#endpoint').value===info.url;$('#endpoint').value=alt?info.current:info.url;$('#alternate').textContent=alt?'切换为固定地址':'切换为当前 IP 地址'}
+ $('#guide').showModal()
+ }catch(e){note.textContent=e.message}
+}
 async function start(){
  const key=location.hash.slice(1)
  if(key){history.replaceState(null,'','/');try{await api('pair',key)}catch(e){note.textContent=e.message;return}}
- if(pc)$('#pair').hidden=$('#quit').hidden=false
+ if(pc){
+ if(!key)await api('pair','')
+ $('#pair').hidden=$('#quit').hidden=false
+}
+$('#setup').hidden=false
  poll()
 }
 start()
