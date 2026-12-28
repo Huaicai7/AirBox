@@ -13,6 +13,18 @@ section{overflow:auto;padding:20px;flex:1}article{display:flex;flex-direction:co
 #guide ol{padding-left:22px}#guide button{margin-top:10px}
 #guide a{color:#4153df;font-weight:bold}
 @media(max-width:540px){header{gap:6px;padding:12px 10px}header button{font-size:13px;padding:9px}header small{font-size:11px}}
+
+.photo{padding:5px;border:1px solid #dce3f3;background:white!important;border-radius:16px!important;overflow:hidden}
+.photo img{width:auto;max-width:min(310px,68vw);height:auto;max-height:300px;object-fit:contain;border-radius:11px;cursor:zoom-in}
+.actions{display:flex;align-items:center;gap:12px;max-width:90%;font-size:13px;color:#3549c6}
+.actions button,#viewer button{white-space:nowrap;padding:7px 10px}
+.actions a{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#viewer{padding:10px;background:#151d30;color:white;max-height:96dvh}
+#viewer::backdrop{background:#0a1025db}
+#viewer img{width:auto;max-width:88vw;max-height:77dvh;object-fit:contain;border-radius:12px}
+#viewer div{display:flex;justify-content:center;align-items:center;gap:12px;padding-top:10px}
+#viewer small{color:white}#viewer img,.photo img{touch-action:manipulation}
+body.dropping main:after{content:'松开发送图片或文件';position:fixed;inset:16px;display:grid;place-items:center;border:3px dashed #5364ec;border-radius:24px;color:#253dbd;background:#eef2ffeb;font-weight:600;pointer-events:none}
 </style>
 <main><header><i>↗</i><div><b>AirBox</b><br><small id="state">正在连接…</small></div><button id="setup" hidden>快捷发送</button><button id="pair" hidden>手机配对</button><button id="quit" hidden>退出</button></header>
 <section id="feed"></section><aside id="note"></aside>
@@ -26,9 +38,9 @@ section{overflow:auto;padding:20px;flex:1}article{display:flex;flex-direction:co
 <div id="instructions">
 <h3>一次设置 · iPhone 快捷指令</h3>
 <ol>
-<li>新建“发到 AirBox”，详情里打开“在共享表单中显示”，接收图像、文件、URL 和文本。无输入时可选“获取剪贴板”。</li>
-<li>添加“获取 URL 内容”，把下面的专用地址粘贴为 URL。</li>
-<li>展开选项，方法选 POST，请求体选“表单”。添加一个“文件”字段，名称填 <strong>item</strong>，值选“快捷指令输入”。每次分享一项。</li>
+<li>新建“发到 AirBox”，先搜索并添加“获取 URL 内容”。收起搜索面板，点底部 ⓘ，开启“在共享表单中显示”。</li>
+<li>点“如果没有输入”下的“继续”，选“获取剪贴板”。把下方完整专用地址粘贴到“获取 URL 内容”的 URL 位置。</li>
+<li>展开选项，方法选 POST，请求体选“表单”。添加一个“文件”字段，名称填 <strong>item</strong>，值从变量列表选“快捷指令输入”，不要手打。每次分享一项。</li>
 <li>添加“显示结果”以确认发送。首次运行允许访问局域网。若只传文字或网址，也可将字段类型改为“文本”。</li>
 </ol>
 <small>长按复制，地址含上传凭据，请勿外传。重新配对后需更新。</small>
@@ -36,6 +48,7 @@ section{overflow:auto;padding:20px;flex:1}article{display:flex;flex-direction:co
 <button id="alternate" hidden>切换为当前 IP 地址</button>
 </div>
 <br><button id="done">完成</button></dialog>
+<dialog id="viewer"><img alt="大图预览" draggable="true"><div><button id="copyLarge" hidden>复制图片</button><a id="saveLarge">下载原图</a><button id="dismiss">关闭</button></div><small id="feedback"></small></dialog>
 <script>
 const $=s=>document.querySelector(s), pc=location.hostname==='127.0.0.1', feed=$('section'), msg=$('textarea'), note=$('aside'), state=$('#state')
 let last='', busy=false, stopped=false
@@ -45,20 +58,78 @@ async function api(path,body){
  return r
 }
 function el(tag,text,parent){let v=document.createElement(tag);v.textContent=text;parent.append(v);return v}
+
+const viewer=$('#viewer'), large=$('#viewer img')
+let dragging=false
+function dragImage(img,i){
+ img.draggable=true
+ img.ondragstart=e=>{
+ dragging=true
+ const name=i.Name.replace(/[\\/:*?"<>|\r\n]/g,'_')
+ e.dataTransfer.setData('DownloadURL',i.Image+':'+name+':'+location.origin+'/file?id='+i.ID)
+ e.dataTransfer.effectAllowed='copy'
+ }
+ img.ondragend=()=>{dragging=false;document.body.classList.remove('dropping')}
+}
+async function copyPicture(img,where){
+ try{
+ if(!img.naturalWidth||!navigator.clipboard?.write||!window.ClipboardItem)throw Error()
+ const png=new Promise((resolve,reject)=>{
+ const canvas=document.createElement('canvas')
+ canvas.width=img.naturalWidth;canvas.height=img.naturalHeight
+ canvas.getContext('2d').drawImage(img,0,0)
+ canvas.toBlob(b=>b?resolve(b):reject(),'image/png')
+ })
+ await navigator.clipboard.write([new ClipboardItem({'image/png':png})])
+ where.textContent='图片已复制，可按 Ctrl + V 粘贴'
+ }catch{where.textContent='复制失败，请右键点图片，选择“复制图像”'}
+}
+$('#dismiss').onclick=()=>viewer.close()
+viewer.onclick=e=>{if(e.target===viewer)viewer.close()}
+viewer.onclose=()=>{large.removeAttribute('src');large.ondragstart=null;$('#feedback').textContent=''}
+$('#copyLarge').onclick=()=>copyPicture(large,$('#feedback'))
+function photo(i,a,p){
+ p.className='photo'
+ const img=el('img','',p), actions=el('div','',a)
+ img.alt=i.Name;img.loading='lazy';img.decoding='async';img.tabIndex=0
+ img.title=pc?'点击放大，也可以直接拖出':'轻点放大'
+ const src='/preview?id='+i.ID
+ actions.className='actions'
+ const link=el('a','↓ '+i.Name,actions);link.href='/file?id='+i.ID;link.download=i.Name
+ const copy=el('button','复制图片',actions);copy.hidden=!pc;copy.disabled=true
+ copy.onclick=()=>copyPicture(img,note)
+ img.onload=()=>{copy.disabled=false;if(a===feed.lastElementChild&&feed.scrollHeight-feed.scrollTop-feed.clientHeight<420)feed.scrollTop=feed.scrollHeight}
+ img.onerror=()=>{
+ if(i.Image==='image/heic'&&!img.src.includes('jpeg=1')){img.src=src+'&jpeg=1';return}
+ p.remove();copy.remove();el('small','无法预览，请下载原图',a)
+ }
+ img.onclick=()=>{
+ if(!img.naturalWidth)return
+ large.src=img.src;large.alt=i.Name;dragImage(large,i)
+ $('#saveLarge').href=link.href;$('#saveLarge').download=i.Name
+ $('#copyLarge').hidden=!pc;viewer.showModal()
+ }
+ img.onkeydown=e=>{if(e.key==='Enter')img.click()}
+ dragImage(img,i)
+ img.src=src+(pc&&i.Image==='image/heic'?'&jpeg=1':'')
+}
 function render(items){
  let atBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<85
- feed.replaceChildren()
+ const keep=new Set(items.map(i=>i.ID))
+ for(const node of [...feed.children])if(!keep.has(node.dataset.id))node.remove()
+ const known=new Set([...feed.children].map(n=>n.dataset.id))
  if(!items.length){
  let d=el('div','',feed);d.id='empty'
  el('h2',pc?'把文件送到手机':'把文件送到电脑',d)
  el('div',pc?'首次使用请点「手机配对」扫码':'点 ＋ 选择照片或文件',d)
  }
  for(let i of items){
- let a=el('article','',feed)
+ if(known.has(i.ID))continue
+ let a=el('article','',feed);a.dataset.id=i.ID
  if((i.From==='Windows')===pc)a.className='mine'
  el('small',i.From+' · '+new Date(i.Time).toLocaleString('zh-CN'),a)
  let p=el('p','',a)
- if(i.Name){
+ if(i.Image){photo(i,a,p)}else if(i.Name){
  let link=el('a','↓  '+i.Name,p);link.href='/file?id='+i.ID;link.download=i.Name
  el('small',Math.ceil(i.Size/1024)+' KB',a)
  }else if(/^https?:\/\/\S+$/i.test(i.Text)){
@@ -89,7 +160,7 @@ async function poll(){
  }
 }
 async function send(files){
- if(busy)return
+ if(busy){note.textContent='正在发送，请稍后重试';return}
  let text=msg.value
  if(!files.length&&!text.trim())return
  busy=true;$('#send').disabled=true
@@ -104,9 +175,25 @@ $('form').onsubmit=e=>{e.preventDefault();send([])}
 msg.onkeydown=e=>{if(pc&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send([])}}
 $('#pick').onclick=()=>$('#files').click()
 $('#files').onchange=e=>{send([...e.target.files]);e.target.value=''}
-document.onpaste=e=>{if(e.clipboardData.files.length){e.preventDefault();send([...e.clipboardData.files])}}
-document.ondragover=e=>e.preventDefault()
-document.ondrop=e=>{e.preventDefault();send([...e.dataTransfer.files])}
+document.onpaste=e=>{
+ if(e.target===$('#endpoint'))return
+ const files=[...e.clipboardData.files]
+ if(files.length){e.preventDefault();send(files)}
+}
+document.onkeydown=e=>{
+ if(!pc||!(e.ctrlKey||e.metaKey)||e.key.toLowerCase()!=='c')return
+ const img=viewer.open?large:document.activeElement
+ if(img===large||img.matches('.photo img')){e.preventDefault();copyPicture(img,viewer.open?$('#feedback'):note)}
+}
+document.ondragover=e=>{
+ e.preventDefault()
+ if(!dragging&&e.dataTransfer.types.includes('Files')){e.dataTransfer.dropEffect='copy';document.body.classList.add('dropping')}
+}
+document.ondragleave=e=>{if(!e.relatedTarget)document.body.classList.remove('dropping')}
+document.ondrop=e=>{
+ e.preventDefault();document.body.classList.remove('dropping')
+ if(!dragging&&e.dataTransfer.files.length)send([...e.dataTransfer.files])
+}
 $('#close').onclick=()=>$('dialog').close()
 $('#pair').onclick=async()=>{
  const codes=await (await api('qr','')).json(),box=$('#codes')

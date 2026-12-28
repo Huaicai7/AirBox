@@ -31,6 +31,7 @@ var local = "127.0.0.1" + port
 
 type Item struct {
 	ID, Name, Text, From string
+	Image                string `json:",omitempty"`
 	Size, Time           int64
 }
 type App struct {
@@ -56,6 +57,7 @@ func load(dir string) *App {
 	} else if !os.IsNotExist(err) {
 		log.Fatal(err)
 	}
+	enrichImages(dir, a.Items)
 	adminPath := filepath.Join(dir, "desktop")
 	if key, e := os.ReadFile(adminPath); e == nil && len(key) > 20 {
 		a.Admin = string(key)
@@ -239,9 +241,13 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			items = items[len(items)-100:]
 		}
 		json.NewEncoder(w).Encode(items)
-	case "GET /file":
+	case "GET /file", "GET /preview":
 		for _, i := range items {
 			if i.ID == r.URL.Query().Get("id") && i.Name != "" {
+				if p == "/preview" {
+					preview(w, r, filepath.Join(a.Dir, i.ID+".bin"))
+					return
+				}
 				h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": i.Name}))
 				h.Set("Content-Type", "application/octet-stream")
 				http.ServeFile(w, r, filepath.Join(a.Dir, i.ID+".bin"))
@@ -285,6 +291,9 @@ func (a *App) receive(w http.ResponseWriter, body io.Reader, name string, file, 
 			return
 		}
 		i.Text = string(b)
+	}
+	if file {
+		i.Image = rasterType(path)
 	}
 	if a.add(i) != nil {
 		if i.Name != "" {
