@@ -38,6 +38,8 @@ type Item struct {
 	Size, Time           int64
 }
 type App struct {
+	shareIssue string
+	shareUntil time.Time
 	sync.Mutex
 	Dir, Admin, Phone, Pin string
 	Until                  time.Time
@@ -241,6 +243,13 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			items = a.Items
 			a.Unlock()
 		}
+		if pc {
+			a.Lock()
+			if time.Now().Before(a.shareUntil) {
+				h.Set("X-AirBox-Share-Error", url.PathEscape(a.shareIssue))
+			}
+			a.Unlock()
+		}
 		if len(items) > 100 {
 			items = items[len(items)-100:]
 		}
@@ -290,7 +299,15 @@ func (a *App) receive(w http.ResponseWriter, body io.Reader, name string, file, 
 		}
 	} else {
 		b, e := io.ReadAll(io.LimitReader(body, 65537))
-		if e != nil || len(b) == 0 || len(b) > 65536 {
+		if e != nil {
+			http.Error(w, "读取中断，请重新分享", 400)
+			return
+		}
+		if len(b) == 0 {
+			http.Error(w, "没有收到内容，请重新选择“输入快捷指令的信息”变量", 400)
+			return
+		}
+		if len(b) > 65536 {
 			http.Error(w, "文字限 64 KB", 400)
 			return
 		}
@@ -317,7 +334,36 @@ func shareKey(phone string) string {
 	sum := sha256.Sum256([]byte("AirBox/upload/v1/" + phone))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
-func (a *App) inbox(w http.ResponseWriter, r *http.Request) {
+
+// Record only fixed server messages in memory, never request bodies, filenames or keys.
+type shareResponse struct {
+	http.ResponseWriter
+	failed bool
+	issue  string
+}
+
+func (w *shareResponse) WriteHeader(code int) {
+	w.failed = code >= 400
+	w.ResponseWriter.WriteHeader(code)
+}
+func (w *shareResponse) Write(b []byte) (int, error) {
+	if w.failed {
+		w.issue = strings.TrimSpace(string(b))
+	}
+	return w.ResponseWriter.Write(b)
+}
+func (a *App) inbox(out http.ResponseWriter, r *http.Request) {
+	w := &shareResponse{ResponseWriter: out}
+	defer func() {
+		a.Lock()
+		defer a.Unlock()
+		if a.shareIssue != w.issue || w.issue != "" {
+			a.shareIssue = w.issue
+			a.shareUntil = time.Now().Add(2 * time.Minute)
+			close(a.Update)
+			a.Update = make(chan struct{})
+		}
+	}()
 	typ, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if typ == "multipart/form-data" {
 		mr, err := r.MultipartReader()
@@ -325,9 +371,13 @@ func (a *App) inbox(w http.ResponseWriter, r *http.Request) {
 			for {
 				part, e := mr.NextPart()
 				if e != nil {
+					if e != io.EOF {
+						http.Error(w, "表单读取中断，请检查文件是否已加载", 400)
+						return
+					}
 					break
 				}
-				if part.FormName() != "item" {
+				if !strings.EqualFold(strings.TrimSpace(part.FormName()), "item") && part.FileName() == "" {
 					continue
 				}
 				name := part.FileName()
@@ -335,7 +385,11 @@ func (a *App) inbox(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		http.Error(w, "请使用 item 字段", 400)
+		if err != nil {
+			http.Error(w, "表单格式错误，请清空自定义头部并选择表单", 400)
+			return
+		}
+		http.Error(w, "未找到 item 字段，请检查快捷指令的表单键和变量", 400)
 		return
 	}
 	if typ == "application/x-www-form-urlencoded" {
@@ -344,7 +398,13 @@ func (a *App) inbox(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "表单错误", 400)
 			return
 		}
-		a.receive(w, strings.NewReader(r.PostForm.Get("item")), "", false, false)
+		for k := range r.PostForm {
+			if strings.EqualFold(strings.TrimSpace(k), "item") {
+				a.receive(w, strings.NewReader(r.PostForm.Get(k)), "", false, false)
+				return
+			}
+		}
+		http.Error(w, "未找到 item 字段，请检查快捷指令的表单键和变量", 400)
 		return
 	}
 	name := r.URL.Query().Get("name")

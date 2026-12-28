@@ -27,7 +27,7 @@ section{overflow:auto;padding:20px;flex:1}article{display:flex;flex-direction:co
 body.dropping main:after{content:'松开发送图片或文件';position:fixed;inset:16px;display:grid;place-items:center;border:3px dashed #5364ec;border-radius:24px;color:#253dbd;background:#eef2ffeb;font-weight:600;pointer-events:none}
 </style>
 <main><header><i>↗</i><div><b>AirBox</b><br><small id="state">正在连接…</small></div><button id="setup" hidden>快捷发送</button><button id="pair" hidden>手机配对</button><button id="quit" hidden>退出</button></header>
-<button id="refresh" hidden>AirBox 已更新 · 点击刷新，保留输入框文字</button><section id="feed"></section><aside id="note"></aside>
+<button id="refresh" hidden>AirBox 已更新 · 点击刷新，保留输入框文字</button><aside hidden role="alert" style="color:#a02718;background:#fff0e9" id="issue"></aside><section id="feed"></section><aside id="note"></aside>
 <footer><input type="file" hidden multiple id="files"><button id="pick" aria-label="添加文件">＋</button><form><textarea rows="1" placeholder="发送文字、链接或粘贴截图"></textarea><button id="send">发送</button></form></footer></main>
 <dialog><b>用 iPhone 相机扫码</b><div id="codes"></div><small>仅在可信 Wi-Fi 下使用 · 明文传输<br>二维码 3 分钟有效，新手机配对后旧手机失效</small><br><br><button id="close">完成</button></dialog>
 <dialog id="guide">
@@ -155,6 +155,9 @@ async function poll(){
  while(!stopped){
  try{
  const response=await api('list?last='+last)
+ const issue=response.headers.get('X-AirBox-Share-Error')
+ $('#issue').hidden=!issue
+ $('#issue').textContent=issue?'手机分享失败 · '+decodeURIComponent(issue):''
  const version=response.headers.get('X-AirBox-UI')
  if(version && version!==uiVersion)$('#refresh').hidden=false
  const data=(await response.json())||[]
